@@ -15,8 +15,25 @@ market_15min_go_live: "2025-10-01"  # verify against data in Phase 1/2
 
 fetch:
   start: "2019-01-01"
-  chunk: month
-  refetch_recent_days: 7
+  chunk: month              # raw files are calendar months in Europe/Prague
+  refetch_recent_days: 7    # a chunk is final once fetched >= 7 days after it ended
+
+entsoe:
+  series:
+    - da_prices
+    - load_forecast
+    - load_actual
+    - wind_solar_forecast
+    - generation_forecast
+    - generation_actual
+    - installed_capacity
+    - ntc_dayahead
+    - scheduled_exchanges
+    - unavailability_generation
+  timeout_s: 60
+  min_request_interval_s: 0.25   # stays well under the API's 400 requests/minute
+  max_attempts: 6                # retries on HTTP 429/5xx/timeouts, exponential backoff
+  workers: 6                     # parallel requests; the API is slow (~20 s/request)
 
 periods:
   train_start: "2019-01-01"

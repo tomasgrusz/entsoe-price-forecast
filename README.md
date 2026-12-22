@@ -77,6 +77,21 @@ uv run damf report --run-id <id>
 uv run damf forecast --date tomorrow
 ```
 
+### Fetching data
+
+`damf fetch` downloads ENTSO-E data into `data/raw/entsoe/<series>/<zone or border>/<YYYY-MM>.parquet`, one file per calendar month (Europe/Prague), stored in UTC at native resolution.
+
+```bash
+uv run damf fetch --source entsoe                                # everything in config, 2019 → today
+uv run damf fetch --series da_prices --zones CZ --start 2024-01-01
+uv run damf fetch --report                                       # fetch, then print a data-quality summary
+uv run damf fetch --report-only                                  # summary only (also saved to data/reports/)
+```
+
+- **Incremental:** a month counts as final once it was fetched at least 7 days after it ended. Re-runs fetch only missing or non-final months, so recent data (which ENTSO-E revises) is always refreshed. `--force` refetches everything.
+- **No data:** months where ENTSO-E has nothing (or doesn't offer the series for that zone or border, e.g. NTC on flow-based borders) are cached as empty or unavailable and listed in the report, not treated as errors.
+- **Errors:** rate limits (HTTP 429), server errors and timeouts are retried with exponential backoff. Other failures are logged, the run continues, and the command exits with code 1; re-running retries only the failed months. A missing or rejected token stops the run immediately.
+
 ## Project structure
 
 ```

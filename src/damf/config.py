@@ -125,6 +125,25 @@ class FetchConfig(_Strict):
     refetch_recent_days: int = 7
 
 
+class EntsoeConfig(_Strict):
+    series: list[str] = [
+        "da_prices",
+        "load_forecast",
+        "load_actual",
+        "wind_solar_forecast",
+        "generation_forecast",
+        "generation_actual",
+        "installed_capacity",
+        "ntc_dayahead",
+        "scheduled_exchanges",
+        "unavailability_generation",
+    ]
+    timeout_s: int = 60
+    min_request_interval_s: float = Field(default=0.25, ge=0)
+    max_attempts: int = Field(default=6, ge=1)
+    workers: int = Field(default=6, ge=1, le=16)
+
+
 class FeatureGroups(_Strict):
     entsoe_core: bool = True
     calendar: bool = True
@@ -171,6 +190,7 @@ class AppConfig(_Strict):
     resolution: Resolution = "60min"
     market_15min_go_live: dt.date
     fetch: FetchConfig
+    entsoe: EntsoeConfig = EntsoeConfig()
     periods: Periods
     features: FeaturesConfig = FeaturesConfig()
     fuels: FuelsConfig = FuelsConfig()

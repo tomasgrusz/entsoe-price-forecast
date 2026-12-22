@@ -6,11 +6,13 @@ phase delivers them.
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
+import pandas as pd
 import typer
 
 from damf.config import AppConfig, load_config
@@ -56,15 +58,84 @@ def main(
     _state.config_path = config
 
 
+def _parse_date(value: str) -> dt.date:
+    """'today', 'tomorrow', 'yesterday' (Europe/Prague) or YYYY-MM-DD."""
+    today = pd.Timestamp.now(tz="Europe/Prague").date()
+    rel = {"today": 0, "tomorrow": 1, "yesterday": -1}
+    if value in rel:
+        return today + dt.timedelta(days=rel[value])
+    try:
+        return dt.date.fromisoformat(value)
+    except ValueError:
+        raise typer.BadParameter(f"not a date: {value!r}") from None
+
+
+def _csv(value: str | None) -> list[str] | None:
+    return [v.strip() for v in value.split(",") if v.strip()] if value else None
+
+
 @app.command()
 def fetch(
     source: Annotated[Source, typer.Option(help="Data source to fetch.")] = Source.all,
-    start: Annotated[str | None, typer.Option(help="Start date (YYYY-MM-DD).")] = None,
-    end: Annotated[str, typer.Option(help="End date (YYYY-MM-DD or 'today').")] = "today",
-    report: Annotated[bool, typer.Option("--report", help="Print a data-quality summary.")] = False,
+    start: Annotated[
+        str | None, typer.Option(help="First local date (YYYY-MM-DD). Default: config.")
+    ] = None,
+    end: Annotated[
+        str, typer.Option(help="Last local date, inclusive (YYYY-MM-DD, today, tomorrow).")
+    ] = "today",
+    series: Annotated[
+        str | None, typer.Option(help="Comma-separated ENTSO-E series (default: config).")
+    ] = None,
+    zones: Annotated[
+        str | None, typer.Option(help="Comma-separated zones (default: all enabled).")
+    ] = None,
+    force: Annotated[bool, typer.Option("--force", help="Refetch cached chunks too.")] = False,
+    report: Annotated[
+        bool, typer.Option("--report", help="Print a data-quality summary afterwards.")
+    ] = False,
+    report_only: Annotated[
+        bool, typer.Option("--report-only", help="Only print the data-quality summary.")
+    ] = False,
 ) -> None:
-    """Fetch raw data into the parquet cache."""
-    _not_yet("fetch", 1)
+    """Fetch raw data into the parquet cache (incremental: only missing or recent chunks)."""
+    from damf.fetchers.entsoe import AuthError, EntsoeFetcher
+    from damf.quality import quality_report
+    from damf.storage import RawStore
+
+    cfg = _config()
+    failed = False
+    if not report_only:
+        first = _parse_date(start) if start else cfg.fetch.start
+        last = _parse_date(end)
+        if source in (Source.entsoe, Source.all):
+            try:
+                summary = EntsoeFetcher(cfg).run(
+                    first, last, series=_csv(series), zones=_csv(zones), force=force
+                )
+            except (AuthError, RuntimeError, ValueError) as e:
+                log.error("%s", e)
+                raise typer.Exit(code=1) from None
+            log.info("entsoe: %s", summary)
+            for item in summary.failed:
+                log.error("failed chunk: %s (re-run to retry)", item)
+            failed = bool(summary.failed)
+        if source in (Source.weather, Source.fuels, Source.all):
+            log.warning("weather and fuel fetchers arrive in Phase 5; skipped.")
+    if report or report_only:
+        df = quality_report(RawStore(cfg.data_path), cfg.issue_time.timezone)
+        if df.empty:
+            typer.echo("No raw data cached yet.")
+        else:
+            out = cfg.data_path / "reports" / "data_quality.csv"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            df.to_csv(out, index=False)
+            with pd.option_context(
+                "display.max_rows", None, "display.width", 250, "display.max_colwidth", 60
+            ):
+                typer.echo(df.fillna("").to_string(index=False))
+            typer.echo(f"\nSaved to {out}")
+    if failed:
+        raise typer.Exit(code=1)
 
 
 @app.command()
