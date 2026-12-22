@@ -1,40 +1,124 @@
-# damf: day-ahead electricity price forecasting (CZ + neighbours)
+# entsoe-price-forecast
 
-Forecasts day-ahead (SDAC) prices for the Czech bidding zone using ENTSO-E Transparency
-Platform data, weather forecasts, calendar and fuel/carbon prices, and evaluates models in a
-leakage-free walk-forward backtest. See [PROJECT.md](PROJECT.md) for the full brief.
+Forecasting Czech day-ahead electricity prices from ENTSO-E data, comparing statistical, gradient-boosting and neural models.
 
-**Status:** Phase 0 (scaffold).
+> **Status:** 🚧 Work in progress. The project is being built in phases.
 
-## Setup
+---
+
+## Overview
+
+Every day at 12:00 CET, the European Single Day-Ahead Coupling (SDAC) auction sets electricity prices for each delivery period of the following day. This project:
+
+- **fetches** historical market and system data from the [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/), plus weather forecasts and calendar data;
+- **builds** a time-aligned feature table that uses only information available _before_ the auction closes (no look-ahead leakage);
+- **compares** forecasting models in a walk-forward backtest, from simple naive baselines to LEAR, LightGBM and neural networks;
+- **measures** how much each external data source (calendar, fuel prices, weather) actually improves accuracy.
+
+**Target zone:** Czech Republic (CZ)
+**Neighbour zones used as inputs:** DE-LU, AT, PL, SK
+
+## Key design decisions
+
+- **No look-ahead leakage.** Every feature for delivery day D must have been published before the D-1 gate closure. Inputs for day D are _forecasts_ (load, wind, solar, weather), never actual values, and a unit test enforces this.
+- **Archived weather forecasts, not reanalysis.** Historical weather features come from Open-Meteo's archive of real past forecast runs, so backtest accuracy reflects what could have been achieved in practice.
+- **Hourly headline results.** The DA market moved to 15-minute products in October 2025. The main benchmark uses hourly resolution; native 15-minute results are a secondary experiment.
+- **Rigorous evaluation.** Daily walk-forward recalibration, errors relative to a naive benchmark (rMAE), and Diebold–Mariano significance tests.
+
+## Data sources
+
+| Source                                           | Data                                                                                                              | Access                      |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| ENTSO-E Transparency Platform                    | DA prices, load and wind/solar forecasts, actual generation, cross-border capacity and exchanges, planned outages | Free, needs an API token    |
+| [Open-Meteo](https://open-meteo.com/)            | Archived and live weather forecasts (temperature, wind, irradiance)                                               | Free, no key                |
+| [`holidays`](https://pypi.org/project/holidays/) | Public holidays for CZ, DE, AT, PL, SK                                                                            | Python package              |
+| Fuel and carbon prices (TTF gas, EU ETS)         | Daily settlement prices                                                                                           | Optional, user-supplied CSV |
+
+## Models
+
+| Model                               | Description                                              | Status    |
+| ----------------------------------- | -------------------------------------------------------- | --------- |
+| `naive_d1`, `naive_d7`, `naive_mix` | Same period yesterday / last week / standard weekly mix  | _planned_ |
+| `lear`                              | LASSO-estimated autoregressive model (Lago et al., 2021) | _planned_ |
+| `lgbm_global`, `lgbm_per_period`    | LightGBM, one global model or one per delivery period    | _planned_ |
+| `lgbm_quantile`                     | Probabilistic forecasts (5–95% quantiles)                | _planned_ |
+| `nhits`, `dnn`                      | Neural models (optional extra)                           | _planned_ |
+| `ensemble_mean`                     | Average of selected models                               | _planned_ |
+
+## Getting started
+
+### Prerequisites
+
+- Python 3.12
+- [uv](https://docs.astral.sh/uv/)
+- An ENTSO-E API token:
+  1. Register at [transparency.entsoe.eu](https://transparency.entsoe.eu/).
+  2. Email `transparency@entsoe.eu` with the subject **"Restful API access"** and your registered email address.
+  3. Once access is approved, generate a token under _My Account Settings → Web API Security Token_.
+
+### Installation
 
 ```bash
-uv sync                    # core + dev tools
-uv sync --extra nn         # optional neural models (CPU)
-cp .env.example .env       # then add your ENTSOE_API_KEY
-uv run pre-commit install
+git clone https://github.com/<your-username>/entsoe-price-forecast.git
+cd entsoe-price-forecast
+uv sync                 # core dependencies
+uv sync --extra nn      # optional: neural models
+cp .env.example .env    # then add your ENTSOE_API_KEY
 ```
 
-The ENTSO-E key is read only from the environment / `.env` and is never logged.
-
-## Usage
+### Usage _(planned)_
 
 ```bash
-uv run damf --help
-uv run damf show-config
-uv run pytest              # live-API tests are skipped; run them with: uv run pytest -m live
+uv run damf fetch --source all --start 2019-01-01 --end today
+uv run damf build --zone CZ --resolution 60min
+uv run damf backtest --models naive_mix,lear,lgbm_global --period test_a
+uv run damf ablation --model lgbm_global --period test_a
+uv run damf report --run-id <id>
+uv run damf forecast --date tomorrow
 ```
 
-## Configuration
+## Project structure
 
-- `config/default.yaml`: periods, resolution, feature groups, models.
-- `config/zones.yaml`: zones, EIC codes, weather points. HU is defined but `enabled: false`.
+```
+├── config/            # zones, EIC codes, weather points, experiment settings
+├── src/damf/
+│   ├── fetchers/      # ENTSO-E, Open-Meteo, fuels, calendar
+│   ├── features/      # availability rules, feature builder, transforms
+│   ├── models/        # baselines, LEAR, LightGBM, neural, ensemble
+│   ├── backtest/      # walk-forward engine, metrics, DM test
+│   └── report/
+├── reports/           # results notebook / Quarto report
+├── tests/
+└── data/              # local cache (gitignored)
+```
 
-Headline experiment: hourly resolution, Test A (2024-01 → 2025-09). Native 15-minute results
-on Test B are secondary.
+## Evaluation setup
 
-## Fuel prices
+| Period     | Range             | Purpose                                   |
+| ---------- | ----------------- | ----------------------------------------- |
+| Training   | 2019-01 onwards   | Model fitting (expanding/rolling windows) |
+| Validation | 2023              | Hyperparameter tuning                     |
+| Test A     | 2024-01 → 2025-09 | Main benchmark (hourly market)            |
+| Test B     | 2025-10 → latest  | 15-minute market                          |
+| Stress     | 2022              | Energy crisis, reported separately        |
 
-No automated source. Put `data/manual/ttf.csv` and `data/manual/eua.csv` (columns
-`date,price`) in place before Phase 5; without them, the fuel feature group is skipped with a
-warning.
+Metrics: MAE, RMSE, sMAPE, rMAE, pinball loss, negative-price precision/recall, and Diebold–Mariano tests.
+
+## Results
+
+_Results will be published here once the backtests are complete._
+
+## References
+
+- Lago, J., Marcjasz, G., De Schutter, B., Weron, R. (2021). _Forecasting day-ahead electricity prices: A review of state-of-the-art algorithms, best practices and an open-access benchmark._ Applied Energy, 293.
+- Weron, R. (2014). _Electricity price forecasting: A review of the state-of-the-art with a look into the future._ International Journal of Forecasting, 30(4).
+- [entsoe-py](https://github.com/EnergieID/entsoe-py)
+- [epftoolbox](https://github.com/jeslago/epftoolbox)
+
+## Data attribution
+
+Market and system data © ENTSO-E, obtained from the ENTSO-E Transparency Platform and used under its terms and conditions. Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).
+
+## License
+
+Code is released under the [MIT License](LICENSE). The license covers the code only, not the ENTSO-E or Open-Meteo data, which stay under their own terms.
