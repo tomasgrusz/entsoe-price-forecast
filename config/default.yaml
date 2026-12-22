@@ -1,0 +1,51 @@
+# Default experiment configuration. Override with --config <file> or DAMF_CONFIG.
+
+data_dir: data
+
+# Day-ahead issue time: features for delivery day D must be available by
+# D-1 at this local time (gate closure 12:00 minus 1 h safety margin).
+issue_time:
+  day_offset: -1
+  local_time: "11:00"
+  timezone: Europe/Prague
+
+# Headline experiment is hourly; native 15-min is a secondary experiment on test_b.
+resolution: 60min
+market_15min_go_live: "2025-10-01"  # verify against data in Phase 1/2
+
+fetch:
+  start: "2019-01-01"
+  chunk: month
+  refetch_recent_days: 7
+
+periods:
+  train_start: "2019-01-01"
+  validation: {start: "2023-01-01", end: "2023-12-31"}
+  test_a: {start: "2024-01-01", end: "2025-09-30"}  # main benchmark (hourly market)
+  test_b: {start: "2025-10-01", end: null}          # 15-min market; null = latest available
+  stress_2022: {start: "2022-01-01", end: "2022-12-31"}
+
+features:
+  groups:
+    entsoe_core: true  # A
+    calendar: true     # B
+    fuels: true        # C (skipped with a warning if CSVs are missing)
+    weather: true      # D
+  price_transform: asinh  # asinh | median_mad | none
+
+fuels:
+  source: csv
+  csv_dir: data/manual
+  settlement_lag_days: 2  # D-2 settlement (D-1 settles after gate closure)
+
+models:
+  backtest: [naive_d1, naive_d7, naive_mix, lear, lgbm_global]
+  lear:
+    calibration_windows: [56, 84, 364, 728]
+  gbm:
+    retrain_every_days: 7
+  nn:
+    device: cpu
+    prefer: [nhits]        # TFT only if it fits the time budget
+    max_epochs: 50
+    max_train_days: 728

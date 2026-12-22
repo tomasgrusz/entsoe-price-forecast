@@ -1,0 +1,24 @@
+# Data and secrets
+data/
+.env
+
+# Python / tooling caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+
+# Notebooks / reports
+.ipynb_checkpoints/
+reports/_freeze/
+reports/*_files/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

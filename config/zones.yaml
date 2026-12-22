@@ -1,0 +1,81 @@
+# Bidding zones. EIC codes match entsoe-py's Area enum (verified in tests).
+# Weather points are lat/lon with weights per variable group; filled in properly in Phase 5.
+target: CZ
+
+zones:
+  CZ:
+    eic: "10YCZ-CEPS-----N"
+    entsoe_area: CZ
+    timezone: Europe/Prague
+    role: target
+    enabled: true
+    holidays_country: CZ
+    weather_points:
+      temperature:
+        - {name: Praha, lat: 50.08, lon: 14.44, weight: 0.45}
+        - {name: Brno, lat: 49.20, lon: 16.61, weight: 0.25}
+        - {name: Ostrava, lat: 49.83, lon: 18.29, weight: 0.18}
+        - {name: Plzen, lat: 49.75, lon: 13.38, weight: 0.12}
+      solar:
+        - {name: Jizni Morava, lat: 48.95, lon: 16.70, weight: 0.5}
+        - {name: Jizni Cechy, lat: 49.10, lon: 14.40, weight: 0.5}
+      wind: []
+
+  DE_LU:
+    eic: "10Y1001A1001A82H"
+    entsoe_area: DE_LU
+    timezone: Europe/Berlin
+    role: neighbour
+    enabled: true
+    holidays_country: DE
+    weather_points:
+      temperature:
+        - {name: Berlin, lat: 52.52, lon: 13.40, weight: 0.30}
+        - {name: Hamburg, lat: 53.55, lon: 9.99, weight: 0.15}
+        - {name: Muenchen, lat: 48.14, lon: 11.58, weight: 0.20}
+        - {name: Koeln, lat: 50.94, lon: 6.96, weight: 0.20}
+        - {name: Frankfurt, lat: 50.11, lon: 8.68, weight: 0.15}
+      wind:
+        - {name: Nordfriesland, lat: 54.60, lon: 8.90, weight: 0.30}
+        - {name: Emsland, lat: 52.80, lon: 7.40, weight: 0.20}
+        - {name: North Sea offshore, lat: 54.30, lon: 6.50, weight: 0.30}
+        - {name: Baltic offshore, lat: 54.70, lon: 13.00, weight: 0.20}
+      solar:
+        - {name: Bayern, lat: 48.80, lon: 11.40, weight: 0.5}
+        - {name: Baden-Wuerttemberg, lat: 48.50, lon: 9.10, weight: 0.5}
+
+  AT:
+    eic: "10YAT-APG------L"
+    entsoe_area: AT
+    timezone: Europe/Vienna
+    role: neighbour
+    enabled: true
+    holidays_country: AT
+    weather_points: {}
+
+  PL:
+    eic: "10YPL-AREA-----S"
+    entsoe_area: PL
+    timezone: Europe/Warsaw
+    role: neighbour
+    enabled: true
+    holidays_country: PL
+    weather_points: {}
+
+  SK:
+    eic: "10YSK-SEPS-----K"
+    entsoe_area: SK
+    timezone: Europe/Bratislava
+    role: neighbour
+    enabled: true
+    holidays_country: SK
+    weather_points: {}
+
+  HU:
+    eic: "10YHU-MAVIR----U"
+    entsoe_area: HU
+    timezone: Europe/Budapest
+    role: neighbour
+    enabled: false  # second ring; flip to true to include, no code changes needed
+    holidays_country: HU
+    weather_points: {}
