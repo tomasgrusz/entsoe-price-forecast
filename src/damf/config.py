@@ -168,6 +168,7 @@ class FuelsConfig(_Strict):
 
 class LearConfig(_Strict):
     calibration_windows: list[int] = [56, 84, 364, 728]
+    exogenous: list[str] = ["load_fc_CZ", "res_load_fc_DE_LU"]
 
 
 class GbmConfig(_Strict):

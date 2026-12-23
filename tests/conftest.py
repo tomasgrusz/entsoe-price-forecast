@@ -26,3 +26,9 @@ def _no_retry_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
         return orig(fn, max_attempts, wait_min_s=0.0, wait_max_s=0.0)
 
     monkeypatch.setattr("damf.fetchers.entsoe.with_retries", fast)
+
+
+@pytest.fixture(autouse=True)
+def _cli_uses_temp_data(cfg: AppConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """CLI commands in tests read and write the temp data dir, never the real ``data/``."""
+    monkeypatch.setattr("damf.cli._config", lambda: cfg)

@@ -107,6 +107,17 @@ uv run damf build --resolution 15min     # starts at the 15-minute go-live (2025
 - **Outages:** ENTSO-E only returns the latest revision of each outage notice. The default table uses a notice only if that revision was published before issue time, which drops most planned outages from the history. `damf build --lenient-outages` writes a separate oracle table (`*_lenient_outages.parquet`) that uses every non-cancelled planned notice; its outage columns are flagged as leaky in the file metadata and it's only for the ablation experiment.
 - **Same period on an earlier day** means the same local wall-clock time. The repeated October hour is averaged; a lag pointing at the skipped March hour takes the previous period.
 
+### Backtesting
+
+```bash
+uv run damf backtest --models naive_d1,naive_d7,naive_mix,lear --period test_a
+uv run damf backtest --models lear --period stress_2022
+```
+
+- **Walk-forward:** for each day D in the period, a model is refitted on rows with `delivery_date < D` (LEAR daily) and predicts D's rows with their actual price hidden.
+- **LEAR** is reimplemented with scikit-learn's `LassoLarsIC` (epftoolbox isn't on PyPI, needs TensorFlow and is AGPL). `lear` averages the 56, 84, 364 and 728-day windows; each window is also stored as `lear_<W>`.
+- **Output:** `data/forecasts/<run_id>/` holds one parquet per model (run id, config hash, git commit and table variant in its metadata), `metrics.csv` (MAE, RMSE, sMAPE, rMAE vs `naive_mix`, negative-price precision/recall, MAE on the top 5% of prices) and `dm_pvalues.csv` (multivariate Diebold–Mariano tests; cell *(A, B)* is the p-value for "B is more accurate than A").
+
 ## Project structure
 
 ```

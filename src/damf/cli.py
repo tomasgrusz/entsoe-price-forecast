@@ -207,11 +207,45 @@ def build(
 
 @app.command()
 def backtest(
-    models: Annotated[str | None, typer.Option(help="Comma-separated model names.")] = None,
+    models: Annotated[
+        str, typer.Option(help="Comma-separated model names (naive_mix is always added).")
+    ] = "naive_d1,naive_d7,naive_mix,lear",
     period: Annotated[str, typer.Option(help="Period name from config.")] = "test_a",
+    resolution: Annotated[str | None, typer.Option(help="60min or 15min.")] = None,
+    variant: Annotated[
+        str, typer.Option(help="Feature table variant (default or lenient_outages).")
+    ] = "default",
+    jobs: Annotated[int, typer.Option(help="Parallel worker processes (-1 = all cores).")] = -1,
 ) -> None:
-    """Run a walk-forward backtest."""
-    _not_yet("backtest", 3)
+    """Run a walk-forward backtest and print the metrics table."""
+    from damf.backtest.walk_forward import run_backtest
+    from damf.features.build import load_table
+    from damf.models.base import available_models
+
+    cfg = _config()
+    names = _csv(models) or []
+    unknown = set(names) - set(available_models())
+    if unknown:
+        raise typer.BadParameter(
+            f"unknown models {sorted(unknown)}; available: {', '.join(available_models())}"
+        )
+    if period not in type(cfg.periods).model_fields or period == "train_start":
+        raise typer.BadParameter(f"unknown period {period!r}")
+    try:
+        table = load_table(cfg, resolution=resolution, variant=variant)
+    except FileNotFoundError as e:
+        log.error("%s", e)
+        raise typer.Exit(code=1) from None
+    if resolution and resolution != cfg.resolution:
+        cfg = cfg.model_copy(update={"resolution": resolution})
+    res = run_backtest(cfg, table, names, period, n_jobs=jobs)
+    with pd.option_context("display.width", 200, "display.float_format", "{:.3f}".format):
+        typer.echo(
+            f"\nRun {res.run_id} ({table.resolution}, {period})"
+            + ("  [ORACLE table]" if table.is_oracle else "")
+        )
+        typer.echo(res.metrics.to_string())
+    typer.echo(f"\nSaved forecasts, metrics.csv and dm_pvalues.csv to {res.path}")
 
 
 @app.command()

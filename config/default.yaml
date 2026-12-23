@@ -66,6 +66,7 @@ models:
   backtest: [naive_d1, naive_d7, naive_mix, lear, lgbm_global]
   lear:
     calibration_windows: [56, 84, 364, 728]
+    exogenous: [load_fc_CZ, res_load_fc_DE_LU]   # day-ahead forecasts used as LEAR inputs
   gbm:
     retrain_every_days: 7
   nn:
