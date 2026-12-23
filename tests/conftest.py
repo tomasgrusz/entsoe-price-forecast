@@ -9,10 +9,14 @@ from damf.config import AppConfig, load_config
 
 @pytest.fixture
 def cfg(tmp_path: Path) -> AppConfig:
-    """Default config with data written to a temp dir and no request throttling."""
+    """Default config with data (and tuned params) in a temp dir and no request throttling."""
     base = load_config()
     entsoe = base.entsoe.model_copy(update={"min_request_interval_s": 0.0, "max_attempts": 3})
-    return base.model_copy(update={"data_dir": tmp_path / "data", "entsoe": entsoe})
+    gbm = base.models.gbm.model_copy(update={"tuned_dir": tmp_path / "tuned"})
+    models = base.models.model_copy(update={"gbm": gbm})
+    return base.model_copy(
+        update={"data_dir": tmp_path / "data", "entsoe": entsoe, "models": models}
+    )
 
 
 @pytest.fixture(autouse=True)

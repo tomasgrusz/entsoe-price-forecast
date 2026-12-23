@@ -2,8 +2,10 @@
 
 For each delivery day D in the period: the model is (re)fitted on rows with
 ``delivery_date < D`` and a known target (daily for LEAR, every ``refit_every`` days
-otherwise), then predicts the rows of D, whose target is blanked first. Features in those rows
-were already restricted to data available at D's issue time by the feature builder.
+otherwise, on a schedule anchored to the first day of the period, so serial and parallel runs
+refit on the same days), then predicts the rows of D, whose target is blanked first. Features
+in those rows were already restricted to data available at D's issue time by the feature
+builder.
 
 Forecasts are stored as ``<data>/forecasts/<run_id>/<model>.parquet`` with run id, config hash,
 git commit and table variant in the file metadata, plus ``manifest.json`` and
@@ -26,7 +28,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from joblib import Parallel, delayed
 
-from damf.backtest.metrics import dm_matrix, point_metrics
+from damf.backtest.metrics import coverage, dm_matrix, pinball, point_metrics
 from damf.config import PROJECT_ROOT, AppConfig, Period
 from damf.features.build import FeatureTable, config_hash
 from damf.models.base import COMPONENT_PREFIX, TARGET, Forecaster, create
@@ -80,16 +82,27 @@ def git_commit() -> str:
 
 
 def _predict_days(
-    model: Forecaster, data: pd.DataFrame, days: Sequence[pd.Timestamp]
+    model: Forecaster,
+    data: pd.DataFrame,
+    days: Sequence[pd.Timestamp],
+    anchor: pd.Timestamp | None = None,
 ) -> list[pd.DataFrame]:
-    """Walk forward over ``days`` with one model instance (sequential refits)."""
+    """Walk forward over ``days`` with one model instance (sequential refits).
+
+    The model is refitted on the first day of each ``refit_every``-day block counted from
+    ``anchor`` (default: the first day), or on the first day present in a block.
+    """
     out: list[pd.DataFrame] = []
-    last_fit: pd.Timestamp | None = None
+    if not len(days):
+        return out
+    anchor = anchor if anchor is not None else days[0]
+    fitted_block: int | None = None
     for d in days:
         history = data[(data["delivery_date"] < d) & data[TARGET].notna()]
-        if last_fit is None or (d - last_fit).days >= model.refit_every:
+        block = (d - anchor).days // model.refit_every
+        if block != fitted_block:
             model.fit(history)
-            last_fit = d
+            fitted_block = block
         day = data[data["delivery_date"] == d].copy()
         if day.empty:
             log.warning("%s: no rows for %s in the feature table, skipped", model.name, d.date())
@@ -110,11 +123,14 @@ def forecast_model(
     data = table.data
     t0 = time.monotonic()
     if model.parallel_days and len(days) > 1 and n_jobs != 1:
-        # independent days: split into contiguous chunks, one model per worker
-        n = min(len(days), 32)
-        chunks = [list(c) for c in np.array_split(days, n) if len(c)]
+        # refit blocks are independent: split into contiguous chunks of whole blocks
+        blocks = np.asarray((days - days[0]).days // model.refit_every)
+        ids = np.unique(blocks)
+        groups = [g for g in np.array_split(ids, min(len(ids), 32)) if len(g)]
+        chunks = [list(days[np.isin(blocks, g)]) for g in groups]
         parts = Parallel(n_jobs=n_jobs, verbose=0)(
-            delayed(_predict_days)(create(name, cfg, table.features), data, c) for c in chunks
+            delayed(_predict_days)(create(name, cfg, table.features), data, c, days[0])
+            for c in chunks
         )
         preds = [p for chunk in parts for p in chunk]
     else:
@@ -123,7 +139,9 @@ def forecast_model(
     return pd.concat(preds)
 
 
-def _frame(table: FeatureTable, pred: pd.DataFrame, column: str) -> pd.DataFrame:
+def _frame(
+    table: FeatureTable, pred: pd.DataFrame, column: str, quantiles: bool = True
+) -> pd.DataFrame:
     rows = table.data.loc[pred.index]
     out = pd.DataFrame(
         {
@@ -135,8 +153,9 @@ def _frame(table: FeatureTable, pred: pd.DataFrame, column: str) -> pd.DataFrame
         },
         index=pred.index,
     )
-    for q in [c for c in pred.columns if c.startswith("q") and c[1:].isdigit()]:
-        out[q] = pred[q]
+    if quantiles:
+        for q in [c for c in pred.columns if c.startswith("q") and c[1:].isdigit()]:
+            out[q] = pred[q]
     return out
 
 
@@ -177,17 +196,22 @@ def run_backtest(
         meta["last_day"],
     )
     forecasts: dict[str, pd.DataFrame] = {}
+    settings: dict[str, object] = {}
     for name in names:
+        settings[name] = create(name, cfg, table.features).describe()
         pred = forecast_model(cfg, name, table, days, n_jobs=n_jobs)
         forecasts[name] = _frame(table, pred, "point")
         for comp in [c for c in pred.columns if c.startswith(COMPONENT_PREFIX)]:
-            forecasts[comp.removeprefix(COMPONENT_PREFIX)] = _frame(table, pred, comp)
+            forecasts[comp.removeprefix(COMPONENT_PREFIX)] = _frame(
+                table, pred, comp, quantiles=False
+            )
     for name, df in forecasts.items():
         _write(path / f"{name}.parquet", df, {**meta, "model": name})
     metrics, dm = evaluate(forecasts)
     metrics.to_csv(path / "metrics.csv")
     dm.to_csv(path / "dm_pvalues.csv")
-    (path / "manifest.json").write_text(json.dumps({**meta, "models": list(forecasts)}, indent=2))
+    manifest = {**meta, "models": list(forecasts), "model_settings": settings}
+    (path / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
     return RunResult(run_id, path, forecasts, metrics, dm)
 
 
@@ -200,12 +224,29 @@ def evaluate(forecasts: dict[str, pd.DataFrame]) -> tuple[pd.DataFrame, pd.DataF
             df["actual"].to_numpy(),
             df["point"].to_numpy(),
             ref["point"].reindex(df.index).to_numpy(),
-        )
+        ) | quantile_metrics(df)
     metrics = pd.DataFrame(rows).T.sort_values("MAE")
     dm = dm_matrix(
         {n: f["point"] for n, f in forecasts.items()}, ref["actual"], ref["delivery_date"]
     )
     return metrics, dm
+
+
+def quantile_metrics(df: pd.DataFrame) -> dict[str, float]:
+    """Mean pinball loss over the stored quantiles and coverage of the q05-q95 interval."""
+    cols = [c for c in df.columns if c.startswith("q") and c[1:].isdigit()]
+    if not cols:
+        return {"pinball": np.nan, "cov90": np.nan}
+    y = df["actual"].to_numpy()
+    out = {
+        "pinball": float(np.mean([pinball(y, df[c].to_numpy(), int(c[1:]) / 100) for c in cols]))
+    }
+    out["cov90"] = (
+        coverage(y, df["q05"].to_numpy(), df["q95"].to_numpy())
+        if {"q05", "q95"} <= set(cols)
+        else np.nan
+    )
+    return out
 
 
 def _write(path: Path, df: pd.DataFrame, meta: dict[str, object]) -> None:

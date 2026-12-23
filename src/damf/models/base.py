@@ -51,6 +51,10 @@ class Forecaster(ABC):
     def predict(self, day: pd.DataFrame, history: pd.DataFrame) -> pd.DataFrame:
         """Forecast the rows of one delivery day."""
 
+    def describe(self) -> dict[str, Any]:
+        """Settings worth recording with a run (hyperparameters etc.)."""
+        return {"refit_every": self.refit_every, **self.params}
+
 
 ModelFactory = Callable[..., Forecaster]
 _REGISTRY: dict[str, tuple[type[Forecaster], dict[str, Any]]] = {}
@@ -76,17 +80,17 @@ def available_models() -> list[str]:
     return sorted(_REGISTRY)
 
 
-def create(name: str, cfg: AppConfig, features: list[str]) -> Forecaster:
-    """Instantiate a registered model."""
+def create(name: str, cfg: AppConfig, features: list[str], **overrides: Any) -> Forecaster:
+    """Instantiate a registered model; ``overrides`` are extra constructor params."""
     _load_builtin()
     if name not in _REGISTRY:
         raise ValueError(f"unknown model {name!r}; available: {', '.join(sorted(_REGISTRY))}")
     cls, params = _REGISTRY[name]
-    model = cls(cfg, features, **params)
+    model = cls(cfg, features, **{**params, **overrides})
     model.name = name  # type: ignore[misc]
     return model
 
 
 def _load_builtin() -> None:
     # importing the modules runs their @register decorators
-    from damf.models import lear, naive  # noqa: F401
+    from damf.models import gbm, lear, naive  # noqa: F401

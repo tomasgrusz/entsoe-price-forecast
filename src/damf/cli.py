@@ -7,6 +7,7 @@ phase delivers them.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 from enum import StrEnum
 from pathlib import Path
@@ -209,7 +210,7 @@ def build(
 def backtest(
     models: Annotated[
         str, typer.Option(help="Comma-separated model names (naive_mix is always added).")
-    ] = "naive_d1,naive_d7,naive_mix,lear",
+    ] = "naive_d1,naive_d7,naive_mix,lear,lgbm_global,lgbm_per_period,lgbm_quantile",
     period: Annotated[str, typer.Option(help="Period name from config.")] = "test_a",
     resolution: Annotated[str | None, typer.Option(help="60min or 15min.")] = None,
     variant: Annotated[
@@ -246,6 +247,42 @@ def backtest(
         )
         typer.echo(res.metrics.to_string())
     typer.echo(f"\nSaved forecasts, metrics.csv and dm_pvalues.csv to {res.path}")
+
+
+@app.command()
+def tune(
+    model: Annotated[str, typer.Option(help="lgbm_global or lgbm_per_period.")] = "lgbm_global",
+    trials: Annotated[int | None, typer.Option(help="Number of trials (default: config).")] = None,
+    resolution: Annotated[str | None, typer.Option(help="60min or 15min.")] = None,
+    jobs: Annotated[
+        int, typer.Option(help="Trials run in parallel threads (-1 = all cores).")
+    ] = -1,
+    timeout: Annotated[float | None, typer.Option(help="Stop after this many seconds.")] = None,
+) -> None:
+    """Tune LightGBM hyperparameters with optuna on the validation period."""
+    import os
+
+    from damf.backtest.tune import tune as run_tune
+    from damf.features.build import load_table
+
+    cfg = _config()
+    try:
+        table = load_table(cfg, resolution=resolution)
+    except FileNotFoundError as e:
+        log.error("%s", e)
+        raise typer.Exit(code=1) from None
+    if resolution and resolution != cfg.resolution:
+        cfg = cfg.model_copy(update={"resolution": resolution})
+    n_jobs = (os.cpu_count() or 1) if jobs == -1 else jobs
+    try:
+        rec = run_tune(cfg, table, model, trials=trials, n_jobs=n_jobs, timeout_s=timeout)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from None
+    typer.echo(
+        f"\n{model} ({rec['resolution']}): validation MAE {rec['best_mae']:.3f} "
+        f"(defaults {rec['default_mae']:.3f}), trials {rec['trials']}"
+    )
+    typer.echo(json.dumps(rec["params"], indent=2))
 
 
 @app.command()

@@ -69,6 +69,15 @@ models:
     exogenous: [load_fc_CZ, res_load_fc_DE_LU]   # day-ahead forecasts used as LEAR inputs
   gbm:
     retrain_every_days: 7
+    quantiles: [0.05, 0.25, 0.5, 0.75, 0.95]
+    num_threads: 1                 # per model; backtest blocks run in parallel processes
+    tuned_dir: config/tuned        # optuna best params, written by `damf tune`
+    params: {}                     # manual overrides of the (tuned) LightGBM params
+    tune:
+      period: validation           # must end before test periods start
+      trials: 40
+      refit_every_days: 28
+      seed: 0
   nn:
     device: cpu
     prefer: [nhits]        # TFT only if it fits the time budget

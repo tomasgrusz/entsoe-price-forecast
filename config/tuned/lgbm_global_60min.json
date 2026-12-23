@@ -1,0 +1,28 @@
+{
+  "model": "lgbm_global",
+  "resolution": "60min",
+  "period": "validation",
+  "first_day": "2023-01-01",
+  "last_day": "2023-12-31",
+  "refit_every_days": 28,
+  "best_mae": 14.79216165367852,
+  "default_mae": 15.115526637242914,
+  "params": {
+    "objective": "l1",
+    "learning_rate": 0.01763054483177545,
+    "num_boost_round": 1000,
+    "num_leaves": 38,
+    "min_data_in_leaf": 19,
+    "feature_fraction": 0.7686283800407406,
+    "bagging_fraction": 0.5228493788241627,
+    "lambda_l2": 0.2188081387590333,
+    "halflife_days": 0
+  },
+  "trials": {
+    "PRUNED": 24,
+    "COMPLETE": 16
+  },
+  "config_hash": "8fa18f2990e5",
+  "git_commit": "7bcf849-dirty",
+  "created_at": "2026-12-23T18:50:33.639700+00:00"
+}

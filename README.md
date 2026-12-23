@@ -38,10 +38,10 @@ Every day at 12:00 CET, the European Single Day-Ahead Coupling (SDAC) auction se
 
 | Model                               | Description                                              | Status    |
 | ----------------------------------- | -------------------------------------------------------- | --------- |
-| `naive_d1`, `naive_d7`, `naive_mix` | Same period yesterday / last week / standard weekly mix  | _planned_ |
-| `lear`                              | LASSO-estimated autoregressive model (Lago et al., 2021) | _planned_ |
-| `lgbm_global`, `lgbm_per_period`    | LightGBM, one global model or one per delivery period    | _planned_ |
-| `lgbm_quantile`                     | Probabilistic forecasts (5–95% quantiles)                | _planned_ |
+| `naive_d1`, `naive_d7`, `naive_mix` | Same period yesterday / last week / standard weekly mix  | available |
+| `lear`                              | LASSO-estimated autoregressive model (Lago et al., 2021) | available |
+| `lgbm_global`, `lgbm_per_period`    | LightGBM, one global model or one per delivery period    | available |
+| `lgbm_quantile`                     | Probabilistic forecasts (5–95% quantiles)                | available |
 | `nhits`, `dnn`                      | Neural models (optional extra)                           | _planned_ |
 | `ensemble_mean`                     | Average of selected models                               | _planned_ |
 
@@ -51,6 +51,7 @@ Every day at 12:00 CET, the European Single Day-Ahead Coupling (SDAC) auction se
 
 - Python 3.12
 - [uv](https://docs.astral.sh/uv/)
+- On macOS, the OpenMP runtime for LightGBM: `brew install libomp`
 - An ENTSO-E API token:
   1. Register at [transparency.entsoe.eu](https://transparency.entsoe.eu/).
   2. Email `transparency@entsoe.eu` with the subject **"Restful API access"** and your registered email address.
@@ -110,13 +111,17 @@ uv run damf build --resolution 15min     # starts at the 15-minute go-live (2025
 ### Backtesting
 
 ```bash
-uv run damf backtest --models naive_d1,naive_d7,naive_mix,lear --period test_a
-uv run damf backtest --models lear --period stress_2022
+uv run damf tune --model lgbm_global          # optuna on the 2023 validation year
+uv run damf tune --model lgbm_per_period
+uv run damf backtest --period test_a          # naive, LEAR and the three LightGBM models
+uv run damf backtest --models lear,lgbm_global --period stress_2022
 ```
 
-- **Walk-forward:** for each day D in the period, a model is refitted on rows with `delivery_date < D` (LEAR daily) and predicts D's rows with their actual price hidden.
+- **Walk-forward:** for each day D in the period, a model is refitted on rows with `delivery_date < D` (LEAR daily, LightGBM every 7 days on a schedule anchored to the period start) and predicts D's rows with their actual price hidden.
 - **LEAR** is reimplemented with scikit-learn's `LassoLarsIC` (epftoolbox isn't on PyPI, needs TensorFlow and is AGPL). `lear` averages the 56, 84, 364 and 728-day windows; each window is also stored as `lear_<W>`.
-- **Output:** `data/forecasts/<run_id>/` holds one parquet per model (run id, config hash, git commit and table variant in its metadata), `metrics.csv` (MAE, RMSE, sMAPE, rMAE vs `naive_mix`, negative-price precision/recall, MAE on the top 5% of prices) and `dm_pvalues.csv` (multivariate Diebold–Mariano tests; cell *(A, B)* is the p-value for "B is more accurate than A").
+- **LightGBM** uses every feature plus the wall-clock period of the day. The target is the asinh-transformed price minus the transformed D-1 daily mean, so the trees model the price relative to yesterday's level and don't have to extrapolate when the level moves. `lgbm_global` is one model, `lgbm_per_period` one model per period, and `lgbm_quantile` fits the global model for the 5/25/50/75/95% quantiles (point forecast = median).
+- **Tuning:** `damf tune` runs an optuna study on the validation period (it refuses periods that reach a test period), with monthly refits and median pruning, and saves the best parameters to `config/tuned/<model>_<resolution>.json`. Models pick them up from there; `models.gbm.params` in the config overrides them. The quantile model reuses the global model's parameters.
+- **Output:** `data/forecasts/<run_id>/` holds one parquet per model (run id, config hash, git commit and table variant in its metadata), `metrics.csv` (MAE, RMSE, sMAPE, rMAE vs `naive_mix`, negative-price precision/recall, MAE on the top 5% of prices, and for quantile models the mean pinball loss and the coverage of the 5–95% interval), the model settings in `manifest.json`, and `dm_pvalues.csv` (multivariate Diebold–Mariano tests; cell *(A, B)* is the p-value for "B is more accurate than A").
 
 ## Project structure
 

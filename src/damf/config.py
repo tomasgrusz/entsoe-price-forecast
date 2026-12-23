@@ -171,8 +171,20 @@ class LearConfig(_Strict):
     exogenous: list[str] = ["load_fc_CZ", "res_load_fc_DE_LU"]
 
 
+class GbmTuneConfig(_Strict):
+    period: str = "validation"  # must end before the test periods start
+    trials: int = 40
+    refit_every_days: int = 28  # coarser than the backtest, to keep trials cheap
+    seed: int = 0
+
+
 class GbmConfig(_Strict):
     retrain_every_days: int = 7
+    quantiles: list[float] = [0.05, 0.25, 0.5, 0.75, 0.95]
+    num_threads: int = 1  # per model; the backtest runs blocks in parallel processes
+    tuned_dir: Path = Path("config/tuned")  # optuna results, <model>_<resolution>.json
+    params: dict[str, float | int | str] = Field(default_factory=dict)  # overrides defaults
+    tune: GbmTuneConfig = GbmTuneConfig()
 
 
 class NnConfig(_Strict):
