@@ -75,7 +75,7 @@ def test_builder_refuses_a_leaky_feature(cfg: AppConfig, monkeypatch: pytest.Mon
     """If masking were broken, the build must fail rather than write a leaky table."""
     build_store(cfg)
 
-    def leaky_add(self, name, values, avail, group):  # type: ignore[no-untyped-def]
+    def leaky_add(self, name, values, avail, group, leaky=False):  # type: ignore[no-untyped-def]
         self.cols[name] = values.reindex(self.idx).astype(float)
         self.prov[name] = (
             avail.reindex(self.idx)
@@ -188,3 +188,64 @@ def test_save_and_load_roundtrip(cfg: AppConfig, hourly: FeatureTable) -> None:
     back = load_table(cfg, "CZ", "60min")
     pd.testing.assert_frame_equal(back.data, hourly.data, check_freq=False)
     assert back.groups == hourly.groups
+
+
+# --------------------------------------------------------------------------- oracle variant
+
+
+def test_lenient_outages_variant(cfg: AppConfig, hourly: FeatureTable) -> None:
+    lenient = build_features(cfg, D0, D1, resolution="60min", variant="lenient_outages")
+    assert lenient.is_oracle and not hourly.is_oracle
+    assert set(lenient.leaky) == {c for c in lenient.features if c.startswith("unavail_")}
+    gas = lenient.data.loc[pd.Timestamp("2025-03-05 06:00Z"), "unavail_gas_CZ"]
+    assert gas == pytest.approx(1000)  # published 2025-03-10: only the lenient rule uses it
+    assert hourly.data.loc[pd.Timestamp("2025-03-05 06:00Z"), "unavail_gas_CZ"] == 0
+    # cancelled and unplanned notices stay out under both rules
+    day = lenient.data[lenient.data["delivery_date"] == pd.Timestamp("2025-03-05")]
+    assert (day[["unavail_lignite_CZ", "unavail_hard_coal_CZ"]] == 0).all().all()
+    # every non-outage feature is identical to the default table
+    others = [c for c in hourly.features if not c.startswith("unavail_")]
+    pd.testing.assert_frame_equal(lenient.data[others], hourly.data[others])
+
+
+def test_lenient_variant_still_checks_other_features(
+    cfg: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_store(cfg)
+    orig_add = build_mod._Builder.add
+
+    def leaky_price(self, name, values, avail, group, leaky=False):  # type: ignore[no-untyped-def]
+        if name == "price_CZ_d1" and avail is not None:
+            avail = avail + pd.Timedelta(days=2)  # pretend it was published too late
+            values = values.reindex(self.idx)
+            self.cols[name], self.prov[name], self.groups[name] = values, avail, group
+            return
+        orig_add(self, name, values, avail, group, leaky)
+
+    monkeypatch.setattr(build_mod._Builder, "add", leaky_price)
+    with pytest.raises(LeakageError, match="price_CZ_d1"):
+        build_features(cfg, D0, dt.date(2025, 3, 20), resolution="60min", variant="lenient_outages")
+
+
+def test_default_variant_rejects_leaky_features(cfg: AppConfig) -> None:
+    build_store(cfg)
+    b = build_mod._Builder(
+        cfg,
+        build_mod.RawStore(cfg.data_path),
+        "CZ",
+        "60min",
+        dt.date(2025, 3, 1),
+        dt.date(2025, 3, 2),
+    )
+    with pytest.raises(LeakageError, match="default variant"):
+        b.add("x", pd.Series(1.0, index=b.idx), b.issue + pd.Timedelta(hours=1), "A", leaky=True)
+
+
+def test_variants_saved_separately(cfg: AppConfig, hourly: FeatureTable) -> None:
+    lenient = build_features(cfg, D0, D1, resolution="60min", variant="lenient_outages")
+    p_default, p_lenient = save_table(cfg, hourly), save_table(cfg, lenient)
+    assert p_default.name == "CZ_60min.parquet"
+    assert p_lenient.name == "CZ_60min_lenient_outages.parquet"
+    back = load_table(cfg, "CZ", "60min", variant="lenient_outages")
+    assert back.is_oracle and back.leaky == lenient.leaky
+    assert not load_table(cfg, "CZ", "60min").is_oracle

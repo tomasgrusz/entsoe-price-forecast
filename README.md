@@ -104,6 +104,7 @@ uv run damf build --resolution 15min     # starts at the 15-minute go-live (2025
 - **Group A (ENTSO-E):** price lags (D-1 and D-7 same period, D-1 daily mean/min/max, neighbour D-1 prices), load/wind/solar forecasts for all zones, residual load for CZ and DE_LU, planned outages by fuel.
 - **Group B (calendar):** hour, weekday, day of year (raw and sin/cos), holidays per zone, CZ bridge days, Christmas period, DST days, `is_15min_market`.
 - **Leakage guard:** every feature is computed only from data published before the issue time (D-1 11:00 Europe/Prague). Each cell's latest input publication time is stored in `*_provenance.parquet`, and the build fails if any cell is later than its issue time. Publication rules per series are in [`features/availability.py`](src/damf/features/availability.py); wind/solar forecasts are assumed public by D-1 10:00, although their legal deadline is 18:00 D-1.
+- **Outages:** ENTSO-E only returns the latest revision of each outage notice. The default table uses a notice only if that revision was published before issue time, which drops most planned outages from the history. `damf build --lenient-outages` writes a separate oracle table (`*_lenient_outages.parquet`) that uses every non-cancelled planned notice; its outage columns are flagged as leaky in the file metadata and it's only for the ablation experiment.
 - **Same period on an earlier day** means the same local wall-clock time. The repeated October hour is averaged; a lag pointing at the skipped March hour takes the previous period.
 
 ## Project structure

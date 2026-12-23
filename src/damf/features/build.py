@@ -17,7 +17,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -39,6 +39,9 @@ log = logging.getLogger(__name__)
 META = ["delivery_date", "period", "local_time", "issue_time"]
 TARGET = "price"
 Resolution = Literal["60min", "15min"]
+# "lenient_outages": an explicitly labelled oracle experiment. Outage notices are used whenever
+# their latest revision was published, even after the issue time (see damf.features.outages).
+Variant = Literal["default", "lenient_outages"]
 FREQ = {"60min": "h", "15min": "15min"}
 NORMAL_PERIODS = {"60min": 24, "15min": 96}
 
@@ -52,6 +55,13 @@ class FeatureTable:
     groups: dict[str, str]
     zone: str
     resolution: Resolution
+    variant: Variant = "default"
+    leaky: list[str] = field(default_factory=list)  # oracle features, exempt from the check
+
+    @property
+    def is_oracle(self) -> bool:
+        """True if some features use data published after issue time (experiments only)."""
+        return bool(self.leaky)
 
     @property
     def features(self) -> list[str]:
@@ -75,8 +85,10 @@ class _Builder:
         resolution: Resolution,
         start: dt.date,
         end: dt.date,
+        variant: Variant = "default",
     ) -> None:
         self.cfg, self.store, self.zone, self.res = cfg, store, zone, resolution
+        self.variant = variant
         self.tz = cfg.zones.zones[zone].timezone
         self.rules = {**DEFAULT_RULES, **cfg.availability}
         idx = pd.date_range(
@@ -99,6 +111,7 @@ class _Builder:
         self.cols: dict[str, pd.Series] = {}
         self.prov: dict[str, pd.Series] = {}
         self.groups: dict[str, str] = {}
+        self.leaky: list[str] = []
         self._cache: dict[tuple[str, str], tuple[pd.DataFrame, pd.Series]] = {}
 
     # -- inputs --------------------------------------------------------------------------
@@ -121,11 +134,27 @@ class _Builder:
                 self._cache[(name, key)] = regularize(raw, avail, self.res)
         return self._cache[(name, key)]
 
-    def add(self, name: str, values: pd.Series, avail: pd.Series | None, group: str) -> None:
-        """Register a feature, masking anything published after the row's issue time."""
+    def add(
+        self,
+        name: str,
+        values: pd.Series,
+        avail: pd.Series | None,
+        group: str,
+        leaky: bool = False,
+    ) -> None:
+        """Register a feature, masking anything published after the row's issue time.
+
+        ``leaky=True`` (oracle variants only) keeps late values and exempts the feature from
+        the leakage check; it is recorded in the table's ``leaky`` list.
+        """
         values = values.reindex(self.idx)
         if avail is None:  # known in advance (calendar)
             prov = pd.Series(pd.NaT, index=self.idx, dtype="datetime64[ns, UTC]")
+        elif leaky:
+            if self.variant == "default":
+                raise LeakageError(f"leaky feature {name!r} requested in the default variant")
+            prov = avail.reindex(self.idx)
+            self.leaky.append(name)
         else:
             prov = avail.reindex(self.idx)
             late = prov > self.issue
@@ -179,9 +208,12 @@ class _Builder:
         for z in self.cfg.zones.enabled:
             events = self.store.read("entsoe", "unavailability_generation", z)
             notices = clean_notices(events, self.cfg.features.outage_business_types)
-            vals, prov = unavailable_capacity(notices, self.idx, period_len, self.dates, self.issue)
+            lenient = self.variant == "lenient_outages"
+            vals, prov = unavailable_capacity(
+                notices, self.idx, period_len, self.dates, self.issue, known_at_issue=not lenient
+            )
             for f in FUELS:
-                self.add(f"unavail_{f}_{z}", vals[f], prov, "A")
+                self.add(f"unavail_{f}_{z}", vals[f], prov, "A", leaky=lenient)
 
     # -- group B -------------------------------------------------------------------------
 
@@ -242,13 +274,23 @@ class _Builder:
         )
         data = pd.concat([meta, target.rename(TARGET), pd.DataFrame(self.cols)], axis=1)
         prov = pd.DataFrame(self.prov, index=self.idx)
-        bad = check_no_leakage(prov, self.issue)
+        checked = [c for c in prov.columns if c not in self.leaky]
+        bad = check_no_leakage(prov[checked], self.issue)
         if len(bad):
             raise LeakageError(
                 f"{len(bad)} feature cells use data published after issue "
                 f"time, e.g.\n{bad.head().to_string()}"
             )
-        return FeatureTable(data, prov, dict(self.groups), self.zone, self.res)
+        if self.leaky:
+            log.warning(
+                "ORACLE variant %r: %d features use data published after issue time; "
+                "for experiments only, never for headline results",
+                self.variant,
+                len(self.leaky),
+            )
+        return FeatureTable(
+            data, prov, dict(self.groups), self.zone, self.res, self.variant, list(self.leaky)
+        )
 
 
 def build_features(
@@ -258,10 +300,12 @@ def build_features(
     resolution: Resolution | None = None,
     zone: str | None = None,
     store: RawStore | None = None,
+    variant: Variant = "default",
 ) -> FeatureTable:
     """Build the feature table for local delivery dates ``start``..``end`` (inclusive).
 
-    The 15-minute table starts no earlier than the 15-minute market go-live.
+    The 15-minute table starts no earlier than the 15-minute market go-live. ``variant`` other
+    than ``"default"`` builds a labelled oracle table (see :data:`Variant`).
     """
     resolution = resolution or cfg.resolution
     zone = zone or cfg.zones.target
@@ -269,15 +313,16 @@ def build_features(
         start = max(start, cfg.market_15min_go_live)
     if end < start:
         raise ValueError(f"end {end} is before start {start}")
-    b = _Builder(cfg, store or RawStore(cfg.data_path), zone, resolution, start, end)
+    b = _Builder(cfg, store or RawStore(cfg.data_path), zone, resolution, start, end, variant)
     return b.build()
 
 
 # --------------------------------------------------------------------------- persistence
 
 
-def table_path(cfg: AppConfig, zone: str, resolution: str) -> Path:
-    return cfg.data_path / "features" / f"{zone}_{resolution}.parquet"
+def table_path(cfg: AppConfig, zone: str, resolution: str, variant: str = "default") -> Path:
+    suffix = "" if variant == "default" else f"_{variant}"
+    return cfg.data_path / "features" / f"{zone}_{resolution}{suffix}.parquet"
 
 
 def config_hash(cfg: AppConfig) -> str:
@@ -286,12 +331,14 @@ def config_hash(cfg: AppConfig) -> str:
 
 def save_table(cfg: AppConfig, table: FeatureTable) -> Path:
     """Write ``<zone>_<res>.parquet`` (+ ``..._provenance.parquet``) with groups in metadata."""
-    path = table_path(cfg, table.zone, table.resolution)
+    path = table_path(cfg, table.zone, table.resolution, table.variant)
     path.parent.mkdir(parents=True, exist_ok=True)
     meta = {
         "groups": table.groups,
         "zone": table.zone,
         "resolution": table.resolution,
+        "variant": table.variant,
+        "leaky": table.leaky,
         "config_hash": config_hash(cfg),
         "built_at": pd.Timestamp.now(tz="UTC").isoformat(),
     }
@@ -308,18 +355,29 @@ def save_table(cfg: AppConfig, table: FeatureTable) -> Path:
 
 
 def load_table(
-    cfg: AppConfig, zone: str | None = None, resolution: str | None = None
+    cfg: AppConfig,
+    zone: str | None = None,
+    resolution: str | None = None,
+    variant: str = "default",
 ) -> FeatureTable:
-    """Load a saved feature table."""
+    """Load a saved feature table (``variant`` selects an oracle experiment table)."""
     zone = zone or cfg.zones.target
     resolution = resolution or cfg.resolution
-    path = table_path(cfg, zone, resolution)
+    path = table_path(cfg, zone, resolution, variant)
     if not path.exists():
         raise FileNotFoundError(f"{path} not found; run `damf build` first")
     meta = json.loads(pq.read_schema(path).metadata[b"damf"])
     data = _ns(pd.read_parquet(path))
     prov = _ns(pd.read_parquet(path.with_name(path.stem + "_provenance.parquet")))
-    return FeatureTable(data, prov, meta["groups"], meta["zone"], meta["resolution"])
+    return FeatureTable(
+        data,
+        prov,
+        meta["groups"],
+        meta["zone"],
+        meta["resolution"],
+        meta.get("variant", "default"),
+        meta.get("leaky", []),
+    )
 
 
 def _ns(df: pd.DataFrame) -> pd.DataFrame:

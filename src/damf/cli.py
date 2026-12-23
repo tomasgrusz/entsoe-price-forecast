@@ -150,6 +150,14 @@ def build(
     end: Annotated[
         str, typer.Option(help="Last delivery date, inclusive (YYYY-MM-DD, today, tomorrow).")
     ] = "tomorrow",
+    lenient_outages: Annotated[
+        bool,
+        typer.Option(
+            "--lenient-outages",
+            help="Oracle experiment: also use outage notices revised after issue time. "
+            "Writes a separate *_lenient_outages table; never use for headline results.",
+        ),
+    ] = False,
 ) -> None:
     """Build the aligned, leakage-free feature table."""
     from damf.features.build import LeakageError, build_features, save_table
@@ -166,6 +174,7 @@ def build(
             _parse_date(end),
             resolution=res,
             zone=zone,
+            variant="lenient_outages" if lenient_outages else "default",
         )
     except LeakageError as e:
         log.error("%s", e)
@@ -187,7 +196,13 @@ def build(
     )
     typer.echo("features with > 5% missing:")
     typer.echo(nan[nan > 0.05].round(3).to_string() if (nan > 0.05).any() else "  none")
-    typer.echo("leakage check: passed (no feature uses data published after its issue time)")
+    if table.is_oracle:
+        typer.echo(
+            f"ORACLE table: {len(table.leaky)} outage features may use data published after "
+            "issue time (experiment only); all other features passed the leakage check"
+        )
+    else:
+        typer.echo("leakage check: passed (no feature uses data published after its issue time)")
 
 
 @app.command()

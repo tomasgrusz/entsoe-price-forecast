@@ -1,10 +1,17 @@
 """Unavailable generation capacity by fuel, as known at each delivery day's issue time.
 
 ENTSO-E returns only the *latest* revision of each outage notice, with that revision's
-``created_doc_time``. To stay leak-free, a notice is used for delivery day D only if its latest
-revision was published by ``issue_time(D)`` and isn't a cancellation. Notices revised after
-the issue time therefore drop out of the history: historical outage features are somewhat
-weaker than live ones, but never use future information.
+``created_doc_time``. Two rules:
+
+- **strict** (default, headline results): a notice is used for delivery day D only if its
+  latest revision was published by ``issue_time(D)``. Never uses future information, but most
+  notices are revised after the outage starts (on real data ~76-80% of planned-outage MW is
+  dropped), so historical outage features are much weaker than live ones.
+- **lenient** (oracle experiment, table variant ``lenient_outages``): every non-cancelled
+  notice counts, whenever it was last revised. Close to what was known for planned
+  maintenance, but end-date changes and cancellations made after the issue time leak through.
+
+Cancelled notices are dropped under both rules.
 """
 
 from __future__ import annotations
@@ -55,8 +62,12 @@ def unavailable_capacity(
     period_len: pd.Timedelta,
     day: pd.Series,
     issue_time: pd.Series,
+    known_at_issue: bool = True,
 ) -> tuple[pd.DataFrame, pd.Series]:
     """Average unavailable MW per fuel group in each delivery period.
+
+    ``known_at_issue=False`` is the *lenient* (oracle) rule: notices count whenever their
+    latest revision was published, so cells can use information from after the issue time.
 
     ``day`` and ``issue_time`` are aligned with ``period_start`` (one entry per row). Each
     notice contributes its unavailable MW weighted by the fraction of the period it covers.
@@ -77,7 +88,10 @@ def unavailable_capacity(
             r = rows.to_numpy()
             p0 = p_start_all[r]
             lo, hi = p0.min(), p0.max() + plen
-            sel = np.flatnonzero((n_start < hi) & (n_end > lo) & (n_created <= issue_all[r[0]]))
+            overlaps = (n_start < hi) & (n_end > lo)
+            if known_at_issue:
+                overlaps &= n_created <= issue_all[r[0]]
+            sel = np.flatnonzero(overlaps)
             if not len(sel):
                 continue
             ov = np.minimum(n_end[sel, None], p0[None, :] + plen) - np.maximum(

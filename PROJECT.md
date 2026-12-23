@@ -310,6 +310,7 @@ damf forecast --date tomorrow          # live: fetch latest, predict, store
 - **Compute:** CPU only. Neural models stay in the optional `nn` extra; prefer NHITS over TFT; cap epochs and training windows so a full backtest finishes in reasonable time on a laptop. Skip TFT if too slow and say so.
 - **Layout:** build in the repository root (`src/damf/` at top level).
 - **Git:** initial commit = PROJECT.md + `.gitignore` + Phase 0 scaffold; then one commit per phase.
+- **Outage features (decided in Phase 2):** ENTSO-E returns only the latest revision of each outage notice. The headline table uses the **strict** rule (notice used only if its latest revision was published before issue time; leak-free, but drops ~76–80% of planned-outage MW). A **lenient** variant (`damf build --lenient-outages`, table `<zone>_<res>_lenient_outages`) uses every non-cancelled planned notice regardless of revision time. It is an explicitly labelled oracle experiment, run separately in the ablation, never in headline results.
 - **API key:** the user creates `.env` with `ENTSOE_API_KEY`. The key is read only from the environment and never printed or logged. Tests use fixtures until the key works.
 
 ---
