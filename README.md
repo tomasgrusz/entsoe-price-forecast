@@ -92,6 +92,20 @@ uv run damf fetch --report-only                                  # summary only 
 - **No data:** months where ENTSO-E has nothing (or doesn't offer the series for that zone or border, e.g. NTC on flow-based borders) are cached as empty or unavailable and listed in the report, not treated as errors.
 - **Errors:** rate limits (HTTP 429), server errors and timeouts are retried with exponential backoff. Other failures are logged, the run continues, and the command exits with code 1; re-running retries only the failed months. A missing or rejected token stops the run immediately.
 
+### Building features
+
+`damf build` turns the raw cache into one row per delivery period of each day (23, 24 or 25 rows per day at hourly resolution; 92, 96 or 100 at 15 minutes), saved to `data/features/<zone>_<resolution>.parquet`.
+
+```bash
+uv run damf build --resolution 60min     # headline table, 2019 → tomorrow
+uv run damf build --resolution 15min     # starts at the 15-minute go-live (2025-10-01)
+```
+
+- **Group A (ENTSO-E):** price lags (D-1 and D-7 same period, D-1 daily mean/min/max, neighbour D-1 prices), load/wind/solar forecasts for all zones, residual load for CZ and DE_LU, planned outages by fuel.
+- **Group B (calendar):** hour, weekday, day of year (raw and sin/cos), holidays per zone, CZ bridge days, Christmas period, DST days, `is_15min_market`.
+- **Leakage guard:** every feature is computed only from data published before the issue time (D-1 11:00 Europe/Prague). Each cell's latest input publication time is stored in `*_provenance.parquet`, and the build fails if any cell is later than its issue time. Publication rules per series are in [`features/availability.py`](src/damf/features/availability.py); wind/solar forecasts are assumed public by D-1 10:00, although their legal deadline is 18:00 D-1.
+- **Same period on an earlier day** means the same local wall-clock time. The repeated October hour is averaged; a lag pointing at the skipped March hour takes the previous period.
+
 ## Project structure
 
 ```

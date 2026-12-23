@@ -49,6 +49,13 @@ features:
     fuels: true        # C (skipped with a warning if CSVs are missing)
     weather: true      # D
   price_transform: asinh  # asinh | median_mad | none
+  residual_load_zones: [CZ, DE_LU]         # residual load = load - wind - solar forecast
+  outage_business_types: [Planned maintenance]  # add "Unplanned outage" to include forced outages known at issue time
+
+# When raw series become public, relative to the value's local delivery day X.
+# Defaults live in damf/features/availability.py; override per series here, e.g.
+#   wind_solar_forecast: {day_offset: -1, local_time: "18:00"}   # strict legal deadline
+availability: {}
 
 fuels:
   source: csv

@@ -83,5 +83,5 @@ def test_cli_show_config() -> None:
 
 
 def test_cli_stub_exits_nonzero() -> None:
-    result = runner.invoke(app, ["build"])
+    result = runner.invoke(app, ["backtest"])
     assert result.exit_code == 2

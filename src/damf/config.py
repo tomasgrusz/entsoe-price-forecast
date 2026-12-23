@@ -16,6 +16,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from damf.features.availability import PublicationRule
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = PROJECT_ROOT / "config"
 
@@ -154,6 +156,8 @@ class FeatureGroups(_Strict):
 class FeaturesConfig(_Strict):
     groups: FeatureGroups = FeatureGroups()
     price_transform: Literal["asinh", "median_mad", "none"] = "asinh"
+    residual_load_zones: list[str] = ["CZ", "DE_LU"]
+    outage_business_types: list[str] = ["Planned maintenance"]
 
 
 class FuelsConfig(_Strict):
@@ -196,6 +200,8 @@ class AppConfig(_Strict):
     fuels: FuelsConfig = FuelsConfig()
     models: ModelsConfig
     zones: ZoneRegistry
+    # overrides of damf.features.availability.DEFAULT_RULES, per raw series
+    availability: dict[str, PublicationRule] = Field(default_factory=dict)
 
     def resolve_path(self, p: Path) -> Path:
         """Resolve a config-relative path against the project root."""

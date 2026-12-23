@@ -10,7 +10,7 @@ import datetime as dt
 import logging
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import pandas as pd
 import typer
@@ -141,10 +141,53 @@ def fetch(
 @app.command()
 def build(
     zone: Annotated[str | None, typer.Option(help="Target zone (default from config).")] = None,
-    resolution: Annotated[str | None, typer.Option(help="60min or 15min.")] = None,
+    resolution: Annotated[
+        str | None, typer.Option(help="60min or 15min (default from config).")
+    ] = None,
+    start: Annotated[
+        str | None, typer.Option(help="First delivery date (default: config train start).")
+    ] = None,
+    end: Annotated[
+        str, typer.Option(help="Last delivery date, inclusive (YYYY-MM-DD, today, tomorrow).")
+    ] = "tomorrow",
 ) -> None:
     """Build the aligned, leakage-free feature table."""
-    _not_yet("build", 2)
+    from damf.features.build import LeakageError, build_features, save_table
+
+    cfg = _config()
+    if resolution not in (None, "60min", "15min"):
+        raise typer.BadParameter("resolution must be 60min or 15min")
+    res: Literal["60min", "15min"] | None = resolution  # type: ignore[assignment]
+    first = _parse_date(start) if start else cfg.periods.train_start
+    try:
+        table = build_features(
+            cfg,
+            first,
+            _parse_date(end),
+            resolution=res,
+            zone=zone,
+        )
+    except LeakageError as e:
+        log.error("%s", e)
+        raise typer.Exit(code=1) from None
+    path = save_table(cfg, table)
+    df = table.data
+    per_day = df.groupby("delivery_date").size().value_counts().sort_index()
+    nan = df[table.features].isna().mean().sort_values(ascending=False)
+    typer.echo(f"Saved {path}")
+    typer.echo(
+        f"{len(df)} rows, {df['delivery_date'].nunique()} days "
+        f"({df['delivery_date'].min():%Y-%m-%d} .. {df['delivery_date'].max():%Y-%m-%d}), "
+        f"{len(table.features)} features "
+        f"(A: {len(table.columns_for({'A'}))}, B: {len(table.columns_for({'B'}))})"
+    )
+    typer.echo("periods per day: " + ", ".join(f"{k}: {v} days" for k, v in per_day.items()))
+    typer.echo(
+        f"days without target price: {df.groupby('delivery_date')['price'].count().eq(0).sum()}"
+    )
+    typer.echo("features with > 5% missing:")
+    typer.echo(nan[nan > 0.05].round(3).to_string() if (nan > 0.05).any() else "  none")
+    typer.echo("leakage check: passed (no feature uses data published after its issue time)")
 
 
 @app.command()
