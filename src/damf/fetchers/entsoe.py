@@ -356,7 +356,7 @@ class EntsoeFetcher:
 
     def _fetch(self, spec: SeriesSpec, areas: tuple[str, ...], chunk: Chunk) -> _Result:
         try:
-            raw = self._request(spec, areas, chunk.start, chunk.end)
+            parts = self._request(spec, areas, chunk.start, chunk.end)
         except NoMatchingDataError:
             return _Result(pd.DataFrame(), "empty")
         except (InvalidBusinessParameterError, InvalidPSRTypeError) as e:
@@ -371,41 +371,70 @@ class EntsoeFetcher:
             if status == 400:
                 return _Result(pd.DataFrame(), "unavailable", "HTTP 400")
             raise
-        if raw is None or len(raw) == 0:
+        parts = [p for p in parts if p is not None and len(p)]
+        if not parts:
             return _Result(pd.DataFrame(), "empty")
         if spec.shape == "events":
-            events = raw.to_frame() if isinstance(raw, pd.Series) else raw
-            return _Result(normalize_events(events), "ok")
-        df = clip(normalize_timeseries(raw, spec.name), chunk.start, chunk.end)
+            frames = [p.to_frame() if isinstance(p, pd.Series) else p for p in parts]
+            return _Result(normalize_events(pd.concat(frames)), "ok")
+        # normalise each part before combining: parts may differ in column shape
+        df = pd.concat([normalize_timeseries(p, spec.name) for p in parts])
+        df = df[~df.index.duplicated(keep="last")].sort_index()
+        df = clip(df, chunk.start, chunk.end)
         return _Result(df, "ok" if len(df) else "empty")
 
     def _request(
         self, spec: SeriesSpec, areas: tuple[str, ...], start: pd.Timestamp, end: pd.Timestamp
-    ) -> pd.Series | pd.DataFrame | None:
-        """One logical request; splits the window in halves on pagination errors."""
+    ) -> list[pd.Series | pd.DataFrame]:
+        """One logical request, returned as one or more raw parts.
+
+        The window is split and each piece requested separately when:
+
+        - ENTSO-E reports too many documents (split in halves, down to one day);
+        - entsoe-py fails to combine its own per-UTC-month sub-requests because they have
+          different column shapes (flat vs MultiIndex, e.g. when a consumption column only
+          exists in one of them). Our chunks are local months, so they straddle a UTC month
+          boundary; splitting there lets each piece be parsed on its own.
+        """
 
         def call() -> pd.Series | pd.DataFrame:
             self.throttle.wait()
             return spec.query(self.client, *areas, start=start, end=end)
 
         try:
-            return with_retries(call, self.cfg.entsoe.max_attempts)
+            return [with_retries(call, self.cfg.entsoe.max_attempts)]
         except PaginationError:
             if end - start <= MIN_SPLIT:
                 raise
             mid = (start + (end - start) / 2).floor("D")
             log.info("%s: too many documents, splitting %s..%s at %s", spec.name, start, end, mid)
-            parts = []
-            for a, b in ((start, mid), (mid, end)):
-                try:
-                    part = self._request(spec, areas, a, b)
-                except NoMatchingDataError:
-                    continue
-                if part is not None and len(part):
-                    parts.append(part)
-            if not parts:
-                raise NoMatchingDataError from None
-            return pd.concat(parts)
+            cuts = [mid]
+        except NotImplementedError as e:
+            cuts = _utc_month_starts_within(start, end)
+            if "MultiIndex" not in str(e) or not cuts:
+                raise
+            log.info(
+                "%s: mixed column shapes, splitting %s..%s at UTC month start(s)",
+                spec.name,
+                start,
+                end,
+            )
+        bounds = [start, *cuts, end]
+        parts: list[pd.Series | pd.DataFrame] = []
+        for a, b in zip(bounds[:-1], bounds[1:], strict=True):
+            try:
+                parts += self._request(spec, areas, a, b)
+            except NoMatchingDataError:
+                continue
+        if not parts:
+            raise NoMatchingDataError from None
+        return parts
+
+
+def _utc_month_starts_within(start: pd.Timestamp, end: pd.Timestamp) -> list[pd.Timestamp]:
+    """UTC month starts strictly inside ``(start, end)``."""
+    first = (start.tz_convert("UTC") + pd.offsets.MonthBegin(1)).normalize()
+    return [t for t in pd.date_range(first, end, freq="MS", tz="UTC") if start < t < end]
 
 
 def _fmt_eta(seconds: float) -> str:

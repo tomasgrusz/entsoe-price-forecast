@@ -40,6 +40,7 @@ class FakeEntsoeClient:
         self.windows: list[tuple[str, pd.Timestamp, pd.Timestamp]] = []
         self.fail = {k: list(v) for k, v in (fail or {}).items()}
         self.paginate_over_days = paginate_over_days
+        self.mixed_generation = False
 
     def _record(self, method: str, start: pd.Timestamp, end: pd.Timestamp) -> None:
         self.calls[method] += 1
@@ -80,6 +81,14 @@ class FakeEntsoeClient:
         self, area: str, start: pd.Timestamp, end: pd.Timestamp, **_: Any
     ) -> pd.DataFrame:
         self._record("query_generation", start, end)
+        if self.mixed_generation and start.month != (end - pd.Timedelta("1ns")).month:
+            # entsoe-py splits at UTC month starts and fails to concat flat + MultiIndex parts
+            raise NotImplementedError(
+                "Can only union MultiIndex with MultiIndex or Index of tuples"
+            )
+        if self.mixed_generation and (end - start) < pd.Timedelta(days=1):
+            idx = self._index(area, start, end, "h")
+            return pd.DataFrame({"Solar": np.ones(len(idx))}, index=idx)
         idx = self._index(area, start, end, "h")
         cols = pd.MultiIndex.from_tuples(
             [("Solar", "Actual Aggregated"), ("Hydro Pumped Storage", "Actual Consumption")]

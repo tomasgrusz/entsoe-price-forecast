@@ -217,6 +217,24 @@ def test_pagination_splits_window(cfg: AppConfig) -> None:
     assert str(df["start"].dt.tz) == "UTC"
 
 
+def test_mixed_column_shapes_split_at_utc_month(cfg: AppConfig) -> None:
+    client = FakeEntsoeClient()
+    client.mixed_generation = True
+    s = _fetcher(cfg, client).run(
+        dt.date(2024, 10, 1), dt.date(2024, 10, 31), series=["generation_actual"], zones=["SK"]
+    )
+    assert s.fetched == 1 and not s.failed
+    windows = [(a, b) for m, a, b in client.windows if m == "query_generation"]
+    assert windows[1:] == [
+        (pd.Timestamp("2024-09-30 22:00Z"), pd.Timestamp("2024-10-01 00:00Z")),
+        (pd.Timestamp("2024-10-01 00:00Z"), pd.Timestamp("2024-10-31 23:00Z")),
+    ]
+    df = RawStore(cfg.data_path).read(SOURCE, "generation_actual", "SK")
+    assert df.index[0] == pd.Timestamp("2024-09-30 22:00Z")
+    assert "Solar" in df.columns and "Solar|Actual Aggregated" in df.columns
+    assert df.index.is_unique and len(df) == 31 * 24 + 1  # Oct has 25-hour DST day
+
+
 def test_duckdb_views(cfg: AppConfig) -> None:
     import duckdb
 
